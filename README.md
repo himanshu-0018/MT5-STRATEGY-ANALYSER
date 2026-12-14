@@ -24,6 +24,27 @@ That single property is enough to answer the sizing question **exactly**:
 > *"I can bear $200 of drawdown. What is the largest lot size for each of my 10 EAs such that the
 > combined book never draws down more than $200?"*
 
+## Rest-of-month forecast
+
+When the last month in your data is still running, the Profit Calendar offers
+**Forecast last Nd**. It projects the month close under seven independent
+estimators and reports the spread rather than a single guess:
+
+| Estimator | What it assumes |
+|---|---|
+| Worst same day-of-month | every remaining date repeats its worst historical result |
+| Worst same weekday | Mondays and Fridays behave like their worst past Monday/Friday |
+| 5th percentile day | every day is a day worse than 95% of history |
+| Worst month's daily pace | the rest of the month runs at the worst month's daily average |
+| Worst N-day run | the remaining days repeat the worst N-day stretch on record |
+| Worst day by day | each remaining day takes the worst of the three per-day views (the dashed cells) |
+| This month's pace | no pessimism, for reference |
+
+The headline **Worst case** is the minimum of those projections, **Median** and
+**Average** give the middle of the spread, and the remaining weekdays are drawn
+in the calendar as dashed `~` cells with the per-day figure. Everything is
+computed from days that actually traded.
+
 ## Two upload modes
 
 Chosen **before** you upload, in the uploader card:

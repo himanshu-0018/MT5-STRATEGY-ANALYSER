@@ -21,6 +21,12 @@ Frontend-only React. `lib/mt5Parser.js` (UTF-16/UTF-8 decode, DOMParser, Deals t
 - $ / % toggle per day (day P&L vs. % of the balance at day open), month navigation across the whole uploaded range + month picker, monthly totals strip (net, trading days, trades, best/worst/avg day, win-day rate), click a day to list its deals with timestamps
 
 
+## Implemented (2026-11) – rest-of-month forecast
+- Profit Calendar gains a `Forecast last Nd` toggle when the last month in the data is still running (the month of the final trade; remaining = weekdays after the last traded day).
+- `lib/forecast.js` runs seven estimators over the historical trading days: worst same day-of-month, worst same weekday, 5th percentile day, worst month's daily pace, worst N-day run (rolling sum over exactly the remaining count), worst day-by-day (min of the three per-day views) and this month's pace as a neutral reference.
+- Output: per-method per-day rate and projected close, plus worst (min of the projections), median and mean of the methods; the dashed calendar cells use the per-day worst and are non-clickable; week totals include their forecast days.
+- 8 tests: percentile interpolation, month selection, MTD equals actuals, worst < median < pace, projections share the MTD base, per-day coverage, completed month has no forecast, thin-history flag.
+
 ## Implemented (2026-11) – merge editing, saved merge rules, contrast
 - Merge mode is now unmistakable: cyan "MERGE" header, cyan checkboxes (filled when chosen), tinted selected rows with a left accent bar and a bright action bar; the toggle button is solid cyan while active.
 - Merged strategies keep their parts (`mergedParts`) and get a `MERGED · n` badge plus a layers button opening `MergeEditor`: rename, remove a part (it returns as its own row, a group of one dissolves), or add other strategies (checkbox list with trade counts and P&L).
