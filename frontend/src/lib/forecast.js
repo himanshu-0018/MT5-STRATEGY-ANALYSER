@@ -1,23 +1,29 @@
 /**
  * Rest-of-month forecasting.
  *
- * The calendar knows every past trading day. When a month is still running,
- * the interesting question is not "what did I make" but "what is the worst
- * realistic close". There is no single right way to answer that, so this module
- * runs several independent estimators and reports the spread:
+ * The first version estimated each remaining day independently as the worst of
+ * its day-of-month / weekday / a bad generic day. That is not a "worst case",
+ * it is "every day is its own worst day ever": a profitable book showed 15 red
+ * cells in a row, which never happens in real trading.
  *
- *   sameDom   the worst result each remaining day-of-month has ever produced
- *   weekday   the worst result each remaining weekday has ever produced
- *   p5        the 5th percentile of all historical trading days
- *   worstMonth the daily average of the worst month on record
- *   streak    the worst run of exactly the remaining number of trading days
- *   pace      the current month's own pace (no pessimism, for reference)
+ * This version replays REAL historical stretches instead. Take the length of the
+ * rest of the month (N trading days) and slide a window of that length over the
+ * whole history. Each window is a real run of days - the mix of wins and losses
+ * you actually get - and the scenarios are windows picked by their total:
  *
- * Everything is computed from trading days that actually traded, so a quiet
- * month does not get diluted by calendar days with no trades.
+ *   worst    the 5th percentile window  (a bad stretch, still realistic)
+ *   typical  the median window
+ *   best     the 95th percentile window
+ *
+ * The per-day numbers are the actual daily results of the chosen window, laid
+ * onto the remaining weekdays, so the cells always sum exactly to the scenario
+ * total and they carry the real win/loss rhythm.
+ *
+ * A handful of single-day estimators are still reported alongside the scenarios
+ * for reference (median and worst day-of-month, percentile days, worst month's
+ * pace, current pace).
  */
 
-const DAY_MS = 86400000;
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const dayNumber = (key) => Number(key.slice(8, 10));
@@ -53,10 +59,34 @@ const min = (a) => a.reduce((m, v) => (v < m ? v : m), Infinity);
 const mean = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0);
 const median = (a) => (a.length ? percentile(a, 0.5) : 0);
 
+/** Sliding windows of exactly `n` daily results: [{ sum, days }]. */
+export function rollingWindows(values, n) {
+  if (n <= 0 || !values.length) return [];
+  if (values.length <= n) return [{ sum: values.reduce((s, v) => s + v, 0), days: values.slice() }];
+  const out = [];
+  let sum = values.slice(0, n).reduce((s, v) => s + v, 0);
+  out.push({ sum, days: values.slice(0, n) });
+  for (let i = n; i < values.length; i += 1) {
+    sum += values[i] - values[i - n];
+    out.push({ sum, days: values.slice(i - n + 1, i + 1) });
+  }
+  return out;
+}
+
+const windowAt = (list, q) => {
+  const sorted = [...list].sort((a, b) => a.sum - b.sum);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
+};
+
+export const SCENARIOS = [
+  { key: "worst", label: "Worst case", q: 0.05, hint: "5th percentile stretch - a bad run, but one that actually happened" },
+  { key: "typical", label: "Typical", q: 0.5, hint: "median stretch of the same length" },
+  { key: "best", label: "Best case", q: 0.95, hint: "95th percentile stretch - a good run" },
+];
+
 /**
- * @param {object} p   portfolio (needs p.days and p.months)
+ * @param {object} p   portfolio (needs p.days)
  * @param {object} [opts] { monthKey } - defaults to the month of the last trade
- * @returns {object|null}
  */
 export function forecastMonth(p, opts = {}) {
   const allDays = (p && p.days) || [];
@@ -75,51 +105,56 @@ export function forecastMonth(p, opts = {}) {
   // history = everything outside the month being forecast
   const hist = allDays.filter((d) => monthOfKey(d.key) !== monthKey);
   const histValues = hist.map((d) => d.total);
-  if (!histValues.length) {
-    return { monthKey, lastDayKey, mtd, mtdDays: mtdDays.length, remaining: remainingKeys, daysLeft, methods: [], worst: null, median: null, mean: null, perDay: {}, thin: true };
+  const empty = {
+    monthKey, lastDayKey, mtd, mtdDays: mtdDays.length, remaining: remainingKeys, daysLeft,
+    scenarios: {}, scenarioList: [], methods: [], perDay: {}, worst: null, median: null, mean: null, thin: true,
+  };
+  if (!histValues.length) return empty;
+
+  // ── scenarios: real stretches of exactly the remaining length ─────────────
+  const wins = daysLeft > 0 ? rollingWindows(histValues, daysLeft) : [];
+  const scenarios = {};
+  for (const s of (daysLeft > 0 ? SCENARIOS : [])) {
+    const w = windowAt(wins, s.q);
+    const perDay = {};
+    remainingKeys.forEach((key, i) => { perDay[key] = w.days[i % w.days.length]; });
+    scenarios[s.key] = {
+      key: s.key,
+      label: s.label,
+      hint: s.hint,
+      total: mtd + w.sum,
+      delta: w.sum,
+      perDay,
+      days: w.days,
+      wins: w.days.filter((v) => v > 0).length,
+      losses: w.days.filter((v) => v < 0).length,
+      bestDay: Math.max(...w.days),
+      worstDay: Math.min(...w.days),
+    };
   }
 
+  // ── single-day reference estimators ──────────────────────────────────────
   const p5 = percentile(histValues, 0.05);
+  const p25 = percentile(histValues, 0.25);
   const byDom = new Map();
-  const byWeekday = new Map();
   for (const d of hist) {
     const dom = dayNumber(d.key);
     if (!byDom.has(dom)) byDom.set(dom, []);
     byDom.get(dom).push(d.total);
-    const wd = weekdayOf(d.key);
-    if (!byWeekday.has(wd)) byWeekday.set(wd, []);
-    byWeekday.get(wd).push(d.total);
   }
-
-  // per remaining day: the most pessimistic of its own day-of-month, its
-  // weekday and a bad generic day
-  const perDay = {};
-  const perDayValues = remainingKeys.map((key) => {
-    const domWorst = byDom.has(dayNumber(key)) ? min(byDom.get(dayNumber(key))) : p5;
-    const wdWorst = byWeekday.has(weekdayOf(key)) ? min(byWeekday.get(weekdayOf(key))) : p5;
-    const est = Math.min(domWorst, wdWorst, p5);
-    perDay[key] = est;
-    return est;
-  });
 
   const methods = [];
   const add = (key, label, perDayRate, note) => {
     if (!Number.isFinite(perDayRate)) return;
     methods.push({ key, label, perDay: perDayRate, projected: mtd + perDayRate * daysLeft, note });
   };
-
-  // 1. day-of-month worst
-  const domRates = remainingKeys.map((k) => (byDom.has(dayNumber(k)) ? min(byDom.get(dayNumber(k))) : p5));
-  add("sameDom", "Worst same day-of-month", mean(domRates), `worst ${daysLeft} matching days in history`);
-
-  // 2. weekday worst
-  const wdRates = remainingKeys.map((k) => (byWeekday.has(weekdayOf(k)) ? min(byWeekday.get(weekdayOf(k))) : p5));
-  add("weekday", "Worst same weekday", mean(wdRates), "Mondays vs Fridays differ");
-
-  // 3. bad generic day
+  const domMedians = remainingKeys.map((k) => (byDom.has(dayNumber(k)) ? median(byDom.get(dayNumber(k))) : p5));
+  const domWorst = remainingKeys.map((k) => (byDom.has(dayNumber(k)) ? min(byDom.get(dayNumber(k))) : p5));
+  add("sameDom", "Median day-of-month", mean(domMedians), "how these dates usually go");
+  add("worstDom", "Worst day-of-month (old method)", mean(domWorst), "the all-red method, kept for comparison");
   add("p5", "5th percentile day", p5, `a day worse than 95% of ${histValues.length} days`);
+  add("p25", "25th percentile day", p25, "a below-average day");
 
-  // 4. worst month's daily pace
   const byMonth = new Map();
   for (const d of hist) {
     const mk = monthOfKey(d.key);
@@ -132,34 +167,11 @@ export function forecastMonth(p, opts = {}) {
     const rate = total / list.length;
     if (!worstMonth || rate < worstMonth.rate) worstMonth = { mk, total, rate, days: list.length };
   }
-  if (worstMonth) {
-    add("worstMonth", "Worst month's daily pace", worstMonth.rate, `${MONTH_SHORT[+worstMonth.mk.slice(5, 7) - 1]} ${worstMonth.mk.slice(0, 4)} (${worstMonth.days} days)`);
-  }
-
-  // 5. worst run of exactly `daysLeft` trading days
-  if (daysLeft > 0) {
-    if (histValues.length >= daysLeft) {
-      let worst = Infinity;
-      let running = histValues.slice(0, daysLeft).reduce((s, v) => s + v, 0);
-      worst = running;
-      for (let i = daysLeft; i < histValues.length; i += 1) {
-        running += histValues[i] - histValues[i - daysLeft];
-        if (running < worst) worst = running;
-      }
-      add("streak", `Worst ${daysLeft}-day run`, worst / daysLeft, `the worst ${daysLeft} consecutive trading days on record`);
-    } else {
-      add("streak", `Worst ${daysLeft}-day run`, min(histValues), "history shorter than the remaining days");
-    }
-  }
-
-  // 6. the dashed calendar days: each remaining day takes its own worst case
-  const perDayEstimate = daysLeft ? perDayValues.reduce((s, v) => s + v, 0) / daysLeft : 0;
-  add("perDay", "Worst day by day", perDayEstimate, "each remaining day takes its own worst case");
-
-  // 7. neutral reference: how the month is actually going
+  if (worstMonth) add("worstMonth", "Worst month's daily pace", worstMonth.rate, `${MONTH_SHORT[+worstMonth.mk.slice(5, 7) - 1]} ${worstMonth.mk.slice(0, 4)} (${worstMonth.days} days)`);
   add("pace", "This month's pace (no pessimism)", mtd / mtdDays.length, `${mtdDays.length} trading days so far`);
 
-  const projections = methods.map((m) => m.projected);
+  const scenarioList = (daysLeft > 0 ? SCENARIOS : []).map((s) => scenarios[s.key]).filter(Boolean);
+  const totals = scenarioList.map((s) => s.total);
 
   return {
     monthKey,
@@ -168,14 +180,16 @@ export function forecastMonth(p, opts = {}) {
     mtdDays: mtdDays.length,
     remaining: remainingKeys,
     daysLeft,
-    perDay,
+    scenarios,
+    scenarioList,
     methods,
-    // the calendar cells use the pessimistic per-day figure; the headline uses
-    // the spread across methods so one weird estimator cannot dominate
-    worst: { perDay: (Math.min(...projections) - mtd) / Math.max(1, daysLeft), total: Math.min(...projections) },
-    median: { perDay: median(projections) === 0 ? 0 : (median(projections) - mtd) / Math.max(1, daysLeft), total: median(projections) },
-    mean: { perDay: (mean(projections) - mtd) / Math.max(1, daysLeft), total: mean(projections) },
-    best: { total: Math.max(...projections) },
+    // kept for callers that want a single number
+    worst: scenarios.worst ? { perDay: scenarios.worst.delta / daysLeft, total: scenarios.worst.total } : { perDay: 0, total: mtd },
+    median: scenarios.typical ? { perDay: scenarios.typical.delta / daysLeft, total: scenarios.typical.total } : { perDay: 0, total: mtd },
+    mean: totals.length ? { perDay: (mean(totals) - mtd) / daysLeft, total: mean(totals) } : { perDay: 0, total: mtd },
+    best: { total: totals.length ? Math.max(...totals) : mtd },
+    // default per-day view (the worst realistic stretch)
+    perDay: scenarios.worst ? scenarios.worst.perDay : {},
     thin: histValues.length < 20,
   };
 }

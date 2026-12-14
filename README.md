@@ -27,23 +27,24 @@ That single property is enough to answer the sizing question **exactly**:
 ## Rest-of-month forecast
 
 When the last month in your data is still running, the Profit Calendar offers
-**Forecast last Nd**. It projects the month close under seven independent
-estimators and reports the spread rather than a single guess:
+**Forecast last Nd**. It replays **real historical stretches** of exactly that
+length onto the remaining trading days, picked by their total:
 
-| Estimator | What it assumes |
+| Scenario | What it replays |
 |---|---|
-| Worst same day-of-month | every remaining date repeats its worst historical result |
-| Worst same weekday | Mondays and Fridays behave like their worst past Monday/Friday |
-| 5th percentile day | every day is a day worse than 95% of history |
-| Worst month's daily pace | the rest of the month runs at the worst month's daily average |
-| Worst N-day run | the remaining days repeat the worst N-day stretch on record |
-| Worst day by day | each remaining day takes the worst of the three per-day views (the dashed cells) |
-| This month's pace | no pessimism, for reference |
+| **Worst case** | the 5th percentile stretch - a bad run, but one that actually happened |
+| **Typical** | the median stretch |
+| **Best case** | the 95th percentile stretch |
 
-The headline **Worst case** is the minimum of those projections, **Median** and
-**Average** give the middle of the spread, and the remaining weekdays are drawn
-in the calendar as dashed `~` cells with the per-day figure. Everything is
-computed from days that actually traded.
+Each scenario keeps its original mix of winning and losing days, so the dashed
+calendar cells show a believable pattern (7 up / 4 down, say) and they always sum
+exactly to the scenario total. Click a scenario card to project it onto the
+calendar.
+
+An earlier version scored every remaining day independently (worst of its
+day-of-month, its weekday, a bad generic day), which painted every cell red - "a
+worst case" that never happens. The single-day estimators are still listed in the
+panel for reference, the old all-red method included.
 
 ## Two upload modes
 

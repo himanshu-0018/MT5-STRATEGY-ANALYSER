@@ -1,4 +1,4 @@
-import { forecastMonth, percentile } from "./forecast";
+import { forecastMonth, percentile, rollingWindows } from "./forecast";
 
 /** Build a portfolio with one day per weekday from `from` to `to`, value = fn(date). */
 function makePortfolio(from, to, fn) {
@@ -59,11 +59,28 @@ describe("rest-of-month forecast", () => {
     expect(f.mtd).toBeCloseTo(mtd, 6);
   });
 
-  test("worst case is below the median and the neutral pace", () => {
-    expect(f.worst.total).toBeLessThan(f.median.total);
-    const pace = f.methods.find((m) => m.key === "pace");
-    expect(pace).toBeTruthy();
-    expect(f.worst.total).toBeLessThan(pace.projected);
+  test("scenarios are ordered worst < typical < best", () => {
+    expect(f.scenarios.worst.total).toBeLessThanOrEqual(f.scenarios.typical.total);
+    expect(f.scenarios.typical.total).toBeLessThanOrEqual(f.scenarios.best.total);
+    expect(f.worst.total).toBe(f.scenarios.worst.total);
+  });
+
+  test("a worst case is a real stretch, not 15 red days in a row", () => {
+    // the replayed window must contain the real mix of wins and losses
+    const w = f.scenarios.worst;
+    expect(w.days).toHaveLength(f.daysLeft);
+    expect(w.wins + w.losses).toBeLessThanOrEqual(f.daysLeft);
+    expect(w.bestDay).toBeGreaterThanOrEqual(Math.max(...w.days) - 1e-9);
+    // at least some days of a real stretch are not losses
+    expect(w.wins).toBeGreaterThan(0);
+  });
+
+  test("cells sum exactly to the scenario total", () => {
+    for (const s of f.scenarioList) {
+      const sum = Object.values(s.perDay).reduce((a, b) => a + b, 0);
+      expect(sum).toBeCloseTo(s.delta, 6);
+      expect(f.mtd + sum).toBeCloseTo(s.total, 6);
+    }
   });
 
   test("every method projects from the same month-to-date base", () => {
@@ -72,13 +89,20 @@ describe("rest-of-month forecast", () => {
     }
   });
 
-  test("the calendar cells get a pessimistic figure per remaining day", () => {
+  test("rolling windows keep the real daily values", () => {
+    const vals = [1, -2, 3, -4, 5];
+    const w = rollingWindows(vals, 2);
+    expect(w).toHaveLength(4);
+    expect(w[0].days).toEqual([1, -2]);
+    expect(w[3].days).toEqual([-4, 5]);
+    expect(w[3].sum).toBe(1);
+  });
+
+  test("every remaining day has a value in every scenario", () => {
     expect(Object.keys(f.perDay)).toHaveLength(f.daysLeft);
-    for (const k of f.remaining) expect(Number.isFinite(f.perDay[k])).toBe(true);
-    // the 13th is the worst historical day and it is Friday-biased, so a
-    // remaining Friday the 13th must be among the most negative days
-    const friday13 = f.remaining.find((k) => +k.slice(8) === 13);
-    if (friday13) expect(f.perDay[friday13]).toBeLessThan(0);
+    for (const s of f.scenarioList) {
+      for (const k of f.remaining) expect(Number.isFinite(s.perDay[k])).toBe(true);
+    }
   });
 
   test("a finished month has nothing left to forecast", () => {

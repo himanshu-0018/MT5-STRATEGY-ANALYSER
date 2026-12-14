@@ -110,7 +110,9 @@ export const ProfitCalendar = ({ p, colorOf }) => {
   const liveMonth = forecast ? forecast.monthKey : null;
   const canForecast = !!forecast && forecast.daysLeft > 0 && cursor === liveMonth;
   const [showForecast, setShowForecast] = useState(false);
+  const [scenario, setScenario] = useState("worst");
   const fcOn = showForecast && canForecast;
+  const fc = forecast && forecast.scenarios ? (forecast.scenarios[scenario] || forecast.scenarios.worst) : null;
   const canPrev = months.length > 0 && cursor > months[0];
   const canNext = months.length > 0 && cursor < months[months.length - 1];
 
@@ -145,7 +147,7 @@ export const ProfitCalendar = ({ p, colorOf }) => {
               type="button"
               data-testid="calendar-forecast-toggle"
               onClick={() => setShowForecast((v) => !v)}
-              title={`Project the ${forecast.daysLeft} trading days left in this month from ${forecast.methods.length} historical estimators`}
+              title={`Replay real ${forecast.daysLeft}-day stretches of history onto the ${forecast.daysLeft} trading days left in this month (worst / typical / best)`}
               className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-mono transition-colors ${
                 showForecast ? "border-cyan-300 bg-cyan-400 text-slate-900 font-bold" : "border-cyan-500/50 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20"
               }`}
@@ -250,12 +252,9 @@ export const ProfitCalendar = ({ p, colorOf }) => {
             </div>
 
             {model.weeks.map((week) => {
-              const weekFc = fcOn
-                ? week.cells.filter(Boolean).filter((c) => forecast.perDay[c.key] != null && !model.dayMap.has(c.key)).reduce((sum, c) => sum + forecast.perDay[c.key], 0)
-                : 0;
-              const weekFcDays = fcOn
-                ? week.cells.filter(Boolean).filter((c) => forecast.perDay[c.key] != null && !model.dayMap.has(c.key)).length
-                : 0;
+              const fcDays = fcOn && fc ? week.cells.filter(Boolean).filter((c) => fc.perDay[c.key] != null && !model.dayMap.has(c.key)) : [];
+              const weekFc = fcDays.reduce((sum, c) => sum + fc.perDay[c.key], 0);
+              const weekFcDays = fcDays.length;
               return (
               <div key={week.index} data-testid={`calendar-week-row-${week.index}`} className="mb-1 grid grid-cols-[repeat(7,minmax(0,1fr))_112px] gap-1">
                 {week.cells.map((cell, ci) =>
@@ -263,10 +262,10 @@ export const ProfitCalendar = ({ p, colorOf }) => {
                     <DayCell
                       key={cell.key}
                       cell={cell}
-                      day={model.dayMap.get(cell.key) || (fcOn && forecast.perDay[cell.key] != null
-                        ? { key: cell.key, day: cell.key, total: forecast.perDay[cell.key], pct: 0, trades: 0, deals: [], wins: 0, losses: 0, balanceEnd: 0, forecast: true }
+                      day={model.dayMap.get(cell.key) || (fcOn && fc && fc.perDay[cell.key] != null
+                        ? { key: cell.key, day: cell.key, total: fc.perDay[cell.key], pct: 0, trades: 0, deals: [], wins: 0, losses: 0, balanceEnd: 0, forecast: true }
                         : null)}
-                      forecast={fcOn && !model.dayMap.get(cell.key) && forecast.perDay[cell.key] != null}
+                      forecast={fcOn && !!fc && !model.dayMap.get(cell.key) && fc.perDay[cell.key] != null}
                       maxAbs={model.maxAbs}
                       unit={unit}
                       active={selected === cell.key}
@@ -314,7 +313,7 @@ export const ProfitCalendar = ({ p, colorOf }) => {
           <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 border-b border-cyan-500/20">
             <span className="flex items-center gap-2 font-heading text-sm font-semibold text-cyan-100">
               <Sparkles className="h-4 w-4 text-cyan-300" />
-              Rest of {monthLabel(y, m)} - worst case
+              Rest of {monthLabel(y, m)} - three scenarios
             </span>
             <span className="qf-label">
               {forecast.daysLeft} trading days left · {forecast.mtdDays} done · month so far {money(forecast.mtd, true)}
@@ -322,23 +321,40 @@ export const ProfitCalendar = ({ p, colorOf }) => {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-cyan-500/20">
-            {[
-              { key: "worst", label: "Worst case", value: forecast.worst, tone: "text-red-400" },
-              { key: "median", label: "Median of methods", value: forecast.median, tone: "text-amber-300" },
-              { key: "mean", label: "Average of methods", value: forecast.mean, tone: "text-slate-100" },
-            ].map((s2) => (
-              <div key={s2.key} className="px-4 py-3">
-                <div className="qf-label">{s2.label}</div>
-                <div data-testid={`forecast-${s2.key}`} className={`mt-1 font-mono text-xl font-bold ${s2.tone}`}>{money(s2.value.total, true)}</div>
-                <div className="mt-0.5 font-mono text-[10px] text-slate-500">
-                  month close · {money(s2.value.perDay, true)}/day × {forecast.daysLeft} + {money(forecast.mtd, true)}
-                </div>
-              </div>
-            ))}
+            {forecast.scenarioList.map((sc) => {
+              const on = sc.key === scenario;
+              return (
+                <button
+                  key={sc.key}
+                  type="button"
+                  data-testid={`forecast-scenario-${sc.key}`}
+                  onClick={() => setScenario(sc.key)}
+                  title={`${sc.hint}\n${sc.wins} winning / ${sc.losses} losing days in that stretch · best ${money(sc.bestDay, true)} · worst ${money(sc.worstDay, true)}`}
+                  className={`px-4 py-3 text-left transition-colors ${on ? "bg-cyan-500/15 ring-1 ring-inset ring-cyan-400/60" : "hover:bg-cyan-500/5"}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="qf-label">{sc.label}</span>
+                    {on && <span className="font-mono text-[9px] text-cyan-300">SHOWN</span>}
+                  </div>
+                  <div
+                    data-testid={`forecast-${sc.key}`}
+                    className={`mt-1 font-mono text-xl font-bold ${sc.total > 0 ? "text-emerald-400" : sc.total < 0 ? "text-red-400" : "text-slate-300"}`}
+                  >
+                    {money(sc.total, true)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                    month close · {money(sc.delta, true)} over {forecast.daysLeft}d
+                  </div>
+                  <div className="mt-1 font-mono text-[10px] text-slate-500">
+                    <span className="text-emerald-400">{sc.wins}</span> up / <span className="text-red-400">{sc.losses}</span> down
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
           <div className="px-4 py-3 border-t border-cyan-500/20">
-            <div className="qf-label mb-2">{forecast.methods.length} independent estimators</div>
+            <div className="qf-label mb-2">Single-day estimators (reference)</div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[560px]">
                 <thead>
@@ -364,8 +380,9 @@ export const ProfitCalendar = ({ p, colorOf }) => {
               </table>
             </div>
             <p className="qf-label mt-2">
-              Dashed days in the calendar show the worst plausible result for that day
-              (worst of its day-of-month, its weekday and a bad generic day - the most pessimistic base of the three).
+              The dashed days replay a real stretch of history that lasted the same number of trading days as the rest of this month,
+              picked by its total (5th percentile, median, 95th). Click a scenario above to project it onto the calendar -
+              each one keeps its original mix of winning and losing days.
               {forecast.thin && " History is short for this book, so treat the spread as a rough guide."}
             </p>
           </div>
